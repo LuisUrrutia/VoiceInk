@@ -14,8 +14,9 @@ enum ConfigurationPreferences {
                 "isPauseMediaEnabled", PlaybackController.pauseBrowserMediaKey, "IsTextFormattingEnabled", "IsVADEnabled", "AppendTrailingSpace",
                 "CodexFast", "PrewarmModelOnWake", "SkipShortEnhancement", "EnhancementRetryOnTimeout",
                 "IsAutoLearnDictionaryEnabled", "IsTranscriptionCleanupEnabled", "IsAudioCleanupEnabled",
-                "isExperimentalFeaturesEnabled", "useClipboardContext", "useSelectedTextContext",
-                "useScreenCaptureContext", "SmartPunctuationEnabled", "IsAutomaticVocabularyCorrectionEnabled",
+                "isExperimentalFeaturesEnabled", "SmartPunctuationEnabled", "IsAutomaticVocabularyCorrectionEnabled",
+                ScreenVocabularySettings.isEnabledKey,
+                ZoomScribeProvider.textPolishingKey,
                 NoSpeechGateSettings.isEnabledKey,
                 UserDefaults.Keys.keepMicrophoneReady,
                 UserDefaults.Keys.avoidsBluetoothDefaultMicrophone,
@@ -40,18 +41,21 @@ enum ConfigurationPreferences {
                 "selectedDoneBuiltInSound", "selectedErrorBuiltInSound",
                 "customDoneSoundFilename", "customErrorSoundFilename",
                 "vocabularySortMode", "wordReplacementSortMode",
+                AutoLearnSettings.reviewerProviderKey, AutoLearnSettings.reviewerModelKey, AutoLearnSettings.aiReviewModeKey,
                 MeetingSettings.outputFolderKey,
                 AnnotationSettings.agentCommandKey, AnnotationSettings.retentionKey,
             ]),
             (.number, [
                 "clipboardRestoreDelay", "audioResumptionDelay", "systemAudioLoweringLevel", "localCLITimeoutSeconds",
                 "audioPlaybackRate", AnnotationSettings.agentTimeoutKey,
+                CustomSoundManager.SoundType.start.volumeKey, CustomSoundManager.SoundType.stop.volumeKey,
+                CustomSoundManager.SoundType.done.volumeKey, CustomSoundManager.SoundType.error.volumeKey,
             ]),
             (.integer, [
                 "CloudTranscriptionTimeout", "ShortEnhancementWordThreshold", "EnhancementTimeoutSeconds",
                 "TranscriptionRetentionMinutes", "AudioRetentionPeriod", "AutoLearnDictionaryMinimumCorrections",
                 IdleModelUnloadSettings.minutesKey,
-                MeetingAudioRetention.key,
+                MeetingAudioRetention.key, AIEnhancementService.promptFormatKey,
             ]),
             (.strings, ["SelectedLanguages", "FillerWords", "userAddedEmojis"]),
             (.stringMap, ["CustomLanguagePrompts", UserDefaults.Keys.audioDeviceNamesByUID, MeetingSettings.providerPoliciesKey]),
@@ -70,9 +74,11 @@ enum ConfigurationPreferences {
         return result
     }()
 
-    /// Removed by Auto Learn's local review; older files stay valid. Values are ignored, never applied or captured.
+    /// Settings removed by upstream (Auto Learn's earlier reviewer keys; global context switches, now prompt
+    /// variables); older files stay valid. Values are ignored, never applied or captured.
     private static let retiredKeys: Set<String> = [
         "AutoLearnDictionaryProvider", "AutoLearnDictionaryModel", "AutoLearnDictionaryReviewSchedule",
+        "useClipboardContext", "useSelectedTextContext", "useScreenCaptureContext",
     ]
 
     /// Retired keys and `labs.` keys of features no longer in Labs load without being applied or captured.
@@ -240,6 +246,14 @@ enum ConfigurationPreferences {
     ) throws {
         // Prepare every serialized value before changing any preference.
         let encoded = try values.mapValues { try $0.data() }
+        // The format describes the file's own prompts: without prompts it says nothing about this Mac's,
+        // and prompts without it predate it.
+        var values = values
+        if case .array = values["customPrompts"] {
+            values[AIEnhancementService.promptFormatKey] = values[AIEnhancementService.promptFormatKey] ?? .null
+        } else {
+            values.removeValue(forKey: AIEnhancementService.promptFormatKey)
+        }
         for (key, value) in values where !isIgnored(key, labsFeatures: labsFeatures) {
             // Unsupported retention periods keep the current one rather than becoming the default.
             if key == MeetingAudioRetention.key, case .number(let days) = value,

@@ -50,6 +50,17 @@ private enum HistorySchemaBeforeRawDictation: VersionedSchema {
 final class RawDictationTests: XCTestCase {
     // MARK: - Shortcut ownership
 
+    func testRawRequestNeverAsksTheProviderToPolishText() {
+        let mode = ModeConfig(name: "Zoom", isAIEnhancementEnabled: false, zoomTextPolishingEnabled: true)
+        let standard = TranscriptionRuntimeConfiguration(
+            mode: mode, model: ImportedWhisperModel(fileBaseName: "ggml-small"), languages: ["en"], isRealtimeEnabled: false
+        )
+
+        XCTAssertTrue(standard.requestContext.zoomTextPolishingEnabled)
+        XCTAssertFalse(standard.withoutProcessing.requestContext.zoomTextPolishingEnabled)
+        XCTAssertEqual(standard.withoutProcessing.languages, ["en"])
+    }
+
     func testRawShortcutStartsARawCaptureThatOnlyItCanFinish() async {
         let fixture = OwnershipFixture()
 
@@ -89,9 +100,9 @@ final class RawDictationTests: XCTestCase {
 
         await fixture.press(.primaryRecording, at: 1, mode: .doubleTap, release: 1.05)
         await fixture.press(.primaryRecording, at: 1.1, mode: .doubleTap, release: 1.15)
-        await fixture.press(.rawRecording, at: 1.2, mode: .doubleTap, release: 1.25)
         XCTAssertEqual(fixture.toggles, [.raw])
-        await fixture.press(.rawRecording, at: 1.3, mode: .doubleTap, release: 1.35)
+        // A running Double Tap capture stops on one tap of its own shortcut.
+        await fixture.press(.rawRecording, at: 1.2, mode: .doubleTap, release: 1.25)
 
         XCTAssertEqual(fixture.toggles, [.raw, .raw])
         XCTAssertNil(fixture.owner)
@@ -558,8 +569,7 @@ final class RawDictationTests: XCTestCase {
                                   editing: .init(smart: true, code: true, correctionCue: "rectifico", cursorContext: true))
             let enhancement = enhancer.map { _ in
                 EnhancementRuntimeConfiguration(
-                    mode: mode, isEnabled: true, prompt: nil, provider: .ollama, modelName: "fixture",
-                    useClipboardContext: false, useSelectedTextContext: false, useScreenCaptureContext: false
+                    mode: mode, isEnabled: true, prompt: nil, provider: .ollama, modelName: "fixture"
                 )
             }
             let snapshot = DictationModeSnapshot(

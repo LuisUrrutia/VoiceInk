@@ -187,7 +187,7 @@ class TranscriptionModelManager: ObservableObject {
                 }
                 for name in transcribeCppNames {
                     guard !Task.isCancelled else { return installedNames }
-                    if TranscribeCppModelCatalog.artifact(for: name)?.installedModelFileURL != nil {
+                    if CohereMetalSupport.hasPreferredEngineFiles(name) {
                         installedNames.insert(name)
                     }
                 }
@@ -244,13 +244,6 @@ class TranscriptionModelManager: ObservableObject {
         } catch {
             logger.error("Failed to refresh OpenRouter transcription models: \(error.localizedDescription, privacy: .public)")
         }
-    }
-
-    // MARK: - Clear current model
-
-    func clearCurrentTranscriptionModel() {
-        currentTranscriptionModel = nil
-        UserDefaults.standard.removeObject(forKey: "CurrentTranscriptionModel")
     }
 
     // MARK: - Handle model deletion callback

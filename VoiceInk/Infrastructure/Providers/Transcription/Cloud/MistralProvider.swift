@@ -6,6 +6,7 @@ struct MistralProvider: CloudProvider {
     let providerKey: String = "Mistral"
     let languageCodes: [String]? = Languages.fileCodes
     let includesAutoDetect: Bool = true
+    static let maxVocabularyTerms = 100
 
     var models: [CloudModel] {
         [
@@ -47,14 +48,14 @@ struct MistralProvider: CloudProvider {
             apiKey: apiKey,
             model: model == "voxtral-mini-transcribe-realtime-3-0" ? "voxtral-mini-transcribe-3-0" : model,
             language: language,
-            customVocabulary: customVocabulary,
+            customVocabulary: Array(customVocabulary.prefix(Self.maxVocabularyTerms)),
             timeout: timeout
         )
     }
 
     @MainActor
     func makeStreamingProvider(vocabulary: RecordingVocabulary) -> (any StreamingTranscriptionProvider)? {
-        MistralStreamingProvider(customVocabulary: vocabulary.terms)
+        MistralStreamingProvider(customVocabulary: Array(vocabulary.terms.prefix(Self.maxVocabularyTerms)))
     }
 
     func verifyAPIKey(_ key: String) async -> (isValid: Bool, errorMessage: String?) {
@@ -62,14 +63,15 @@ struct MistralProvider: CloudProvider {
     }
 
     private enum Languages {
-        // Documented languages: https://mistral.ai/news/voxtral-3/
-        // Filipino uses the API code "tl".
+        // Documented languages: https://docs.mistral.ai/studio/audio/specs-and-limits/languages
+        // Filipino uses the API code "tl". Unlisted codes return a 422.
         static let fileCodes = [
-            "ar", "bn", "bg", "ca", "zh", "hr", "cs", "da", "nl", "en",
-            "et", "fi", "fr", "de", "el", "gu", "hi", "hu", "is", "id",
-            "ga", "it", "ja", "kn", "ko", "lv", "lt", "mk", "ms", "ml",
-            "mt", "mr", "no", "fa", "pl", "pt", "ro", "ru", "sk", "sl",
-            "es", "sv", "tl", "te", "th", "tr", "uk", "vi",
+            "ar", "bn", "bg", "my", "ca", "zh", "cs", "da", "nl", "en",
+            "et", "tl", "fi", "fr", "de", "el", "gu", "hi", "hu", "is",
+            "id", "it", "ja", "kn", "km", "ko", "lv", "lt", "lb", "mk",
+            "ms", "ml", "mt", "mr", "no", "or", "fa", "pl", "pt", "pa",
+            "ro", "ru", "sr", "sk", "sl", "es", "sv", "ta", "te", "th",
+            "tr", "uk", "vi",
         ]
 
         static let realtimeCodes = [

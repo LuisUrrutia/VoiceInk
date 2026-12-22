@@ -1,7 +1,7 @@
 import Foundation
 
 struct TranscriptionRuntimeConfiguration {
-    let mode: ModeConfig
+    private(set) var mode: ModeConfig
     let model: any TranscriptionModel
     let languages: [String]
     let isRealtimeEnabled: Bool
@@ -13,8 +13,17 @@ struct TranscriptionRuntimeConfiguration {
         return (mode.name, mode.icon.value)
     }
 
+    /// Dictate Without Processing: the same model and languages without the provider's own text polishing.
+    var withoutProcessing: TranscriptionRuntimeConfiguration {
+        var copy = self
+        copy.mode.zoomTextPolishingEnabled = false
+        return copy
+    }
+
     var requestContext: TranscriptionRequestContext {
-        TranscriptionRequestContext(languages: languages, model: model)
+        TranscriptionRequestContext(
+            languages: languages, model: model, zoomTextPolishingEnabled: mode.zoomTextPolishingEnabled
+        )
     }
 }
 
@@ -29,9 +38,9 @@ struct EnhancementRuntimeConfiguration {
     let prompt: CustomPrompt?
     let provider: AIProvider?
     let modelName: String?
-    let useClipboardContext: Bool
-    let useSelectedTextContext: Bool
-    let useScreenCaptureContext: Bool
+
+    // Selected text is read just before enhancement, only when the prompt has its placeholder.
+    var useSelectedTextContext: Bool { prompt?.uses(.selectedText) ?? false }
 
     var codexOptions: CodexOptions?
     var codexSession: CodexSession?
@@ -43,9 +52,6 @@ struct EnhancementRuntimeConfiguration {
             prompt: prompt,
             provider: provider,
             modelName: modelName,
-            useClipboardContext: useClipboardContext,
-            useSelectedTextContext: useSelectedTextContext,
-            useScreenCaptureContext: useScreenCaptureContext,
             codexOptions: codexOptions, codexSession: codexSession
         )
     }
@@ -248,9 +254,6 @@ enum ModeRuntimeResolver {
             prompt: prompt,
             provider: provider,
             modelName: modelName,
-            useClipboardContext: provider == .voiceInkRefine ? false : mode?.useClipboardContext ?? false,
-            useSelectedTextContext: provider == .voiceInkRefine ? false : mode?.useSelectedTextContext ?? true,
-            useScreenCaptureContext: provider == .voiceInkRefine ? false : mode?.useScreenCapture ?? false,
             codexOptions: provider == .codex ? .saved(model: modelName ?? AIProvider.codex.defaultModel) : nil
         )
     }
@@ -306,7 +309,7 @@ enum ModeRuntimeResolver {
         }
 
         if provider == .voiceInkRefine {
-            return provider.defaultModel
+            return VoiceInkRefineService.resolvedModelName(configuredModelName)
         }
 
         if provider == .codex {

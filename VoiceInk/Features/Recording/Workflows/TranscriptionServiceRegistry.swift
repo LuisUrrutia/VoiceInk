@@ -32,11 +32,13 @@ class TranscriptionServiceRegistry {
     private let idleUnload: IdleModelUnloadCoordinator
     private let activity: IdleModelUnloadCoordinator.Activity
     private let modelLoads = SingleFlightModelLoads()
+    private let shutdown: TranscriptionShutdown
 
     init(
         modelProvider: any WhisperModelProvider, modelsDirectory: URL, modelContext: ModelContext,
         fluidAudioService: FluidAudioTranscriptionService? = nil,
-        idleUnload: IdleModelUnloadCoordinator? = nil, activity: IdleModelUnloadCoordinator.Activity = .use
+        idleUnload: IdleModelUnloadCoordinator? = nil, activity: IdleModelUnloadCoordinator.Activity = .use,
+        shutdown: TranscriptionShutdown? = nil
     ) {
         self.modelProvider = modelProvider
         self.modelsDirectory = modelsDirectory
@@ -44,6 +46,8 @@ class TranscriptionServiceRegistry {
         self.providedFluidAudioService = fluidAudioService
         self.idleUnload = idleUnload ?? .shared
         self.activity = activity
+        self.shutdown = shutdown ?? .shared
+        self.shutdown.register(self)
     }
 
     func service(for provider: ModelProvider) -> TranscriptionService {
@@ -70,9 +74,11 @@ class TranscriptionServiceRegistry {
         )
         let vocabulary = context.vocabulary ?? CustomVocabularyService.shared.loadSavedVocabulary(from: modelContext)
         return try await idleUnload.perform(activity) {
-            try await service.transcribe(
-                audioURL: audioURL, model: model, context: context.withVocabulary(vocabulary).scoped(to: model)
-            )
+            try await shutdown.perform {
+                try await service.transcribe(
+                    audioURL: audioURL, model: model, context: context.withVocabulary(vocabulary).scoped(to: model)
+                )
+            }
         }
     }
 
@@ -85,6 +91,7 @@ class TranscriptionServiceRegistry {
         if shouldUseRealtimeTranscription(for: configuration) {
             let streamingService = StreamingTranscriptionService(
                 fluidAudioService: model.provider == .fluidAudio ? fluidAudioTranscriptionService : nil,
+                transcribeCppService: model.provider == .transcribeCpp ? transcribeCppTranscriptionService : nil,
                 onPartialTranscript: onPartialTranscript
             )
             let fallback = service(for: model.provider)
@@ -99,7 +106,7 @@ class TranscriptionServiceRegistry {
         for configuration: TranscriptionRuntimeConfiguration, onPartialTranscript: ((String) -> Void)? = nil
     ) async -> TranscriptionSession? {
         await waitForPendingUnload()
-        guard shouldUseRealtimeTranscription(for: configuration) else { return nil }
+        guard !shutdown.isClosed, shouldUseRealtimeTranscription(for: configuration) else { return nil }
         return createSession(for: configuration, onPartialTranscript: onPartialTranscript)
     }
 
@@ -115,6 +122,7 @@ class TranscriptionServiceRegistry {
         try Task.checkCancellation()
         await waitForPendingUnload()
         try Task.checkCancellation()
+        guard !shutdown.isClosed else { throw CancellationError() }
         let model = configuration.model
         let key = SingleFlightModelLoads.Key(provider: model.provider, modelName: model.name)
         if model.provider == .whisper {
@@ -144,7 +152,7 @@ class TranscriptionServiceRegistry {
 
     func cleanup() async {
         await fluidAudioTranscriptionService.cleanup()
-        cachedTranscribeCppTranscriptionService?.cleanup()
+        await cachedTranscribeCppTranscriptionService?.cleanup()
     }
 
     func beginModelUse() -> IdleModelUnloadCoordinator.Lease {
@@ -157,7 +165,44 @@ class TranscriptionServiceRegistry {
 
     func unloadIdleModels() async {
         await fluidAudioTranscriptionService.unloadIdleModels()
-        cachedTranscribeCppTranscriptionService?.unloadIdleModel()
+        await cachedTranscribeCppTranscriptionService?.unloadIdleModel()
+    }
+}
+
+/// Quitting: every registry (dictation, prewarm, each import and retranscription) cancels its transcriptions,
+/// admits no more and frees its local models, because GGML aborts at exit while one holds GPU memory.
+@MainActor
+final class TranscriptionShutdown {
+    static let shared = TranscriptionShutdown()
+
+    private(set) var isClosed = false
+    private var transcriptions: [UUID: Task<String, Error>] = [:]
+    private let registries = NSHashTable<TranscriptionServiceRegistry>.weakObjects()
+
+    func register(_ registry: TranscriptionServiceRegistry) {
+        registries.add(registry)
+    }
+
+    func perform(_ operation: @escaping @MainActor () async throws -> String) async throws -> String {
+        guard !isClosed else { throw CancellationError() }
+        let id = UUID()
+        let task = Task { @MainActor in
+            try Task.checkCancellation()
+            return try await operation()
+        }
+        transcriptions[id] = task
+        defer { transcriptions[id] = nil }
+        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+
+    func close() {
+        isClosed = true
+        transcriptions.values.forEach { $0.cancel() }
+    }
+
+    func waitForClosedWork() async {
+        for task in transcriptions.values { _ = await task.result }
+        for registry in registries.allObjects { await registry.cleanup() }
     }
 }
 

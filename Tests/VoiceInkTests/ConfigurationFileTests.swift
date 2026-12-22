@@ -593,7 +593,7 @@ final class ConfigurationFileTests: XCTestCase {
         try write("""
         {"schemaVersion":1,"preferences":{
           "AutoLearnDictionaryProvider":"OpenAI","AutoLearnDictionaryModel":"gpt","AutoLearnDictionaryReviewSchedule":"daily",
-          "SmartPunctuationEnabled":true,"IsAutomaticVocabularyCorrectionEnabled":false,
+          "SmartPunctuationEnabled":true,"IsAutomaticVocabularyCorrectionEnabled":false,"UseScreenNamesInVocabulary":false,
           "AutoLearnDictionaryMinimumCorrections":2,"audioInputChannelsByDeviceUID":{"usb-uid":[2]}
         }}
         """)
@@ -607,6 +607,8 @@ final class ConfigurationFileTests: XCTestCase {
         }
         XCTAssertTrue(defaults.bool(forKey: "SmartPunctuationEnabled"))
         XCTAssertFalse(defaults.bool(forKey: "IsAutomaticVocabularyCorrectionEnabled"))
+        XCTAssertFalse(defaults.bool(forKey: "UseScreenNamesInVocabulary"))
+        XCTAssertEqual(try ConfigurationPreferences.capture(from: defaults)["UseScreenNamesInVocabulary"], .bool(false))
         XCTAssertEqual(defaults.integer(forKey: "AutoLearnDictionaryMinimumCorrections"), 2)
         XCTAssertEqual(defaults.audioInputChannelsByDeviceUID, ["usb-uid": [2]])
         let captured = try ConfigurationPreferences.capture(from: defaults)
@@ -643,6 +645,47 @@ final class ConfigurationFileTests: XCTestCase {
         let captured = try ConfigurationPreferences.capture(from: defaults)
         for (key, expected) in preferenceValues { XCTAssertEqual(captured[key], expected, key) }
         XCTAssertEqual(try JSONDecoder().decode([ModeConfig].self, from: XCTUnwrap(defaults.data(forKey: "modeConfigurationsV2"))).first?.name, "Code")
+    }
+
+    @MainActor
+    func testPromptsFromAnOlderFileAreMigratedEvenAfterThisMacMigrated() throws {
+        let key = AIEnhancementService.promptFormatKey
+        let prompt = CustomPrompt(title: "Technical", promptText: "Spell <CUSTOM_VOCABULARY> terms exactly.")
+        let current = AIEnhancementService.currentPromptFormat
+        for (format, expected) in [(nil, 0), (1, 1), (current, current)] as [(Int?, Int)] {
+            defaults.set(current, forKey: key)
+            var preferences: [String: ConfigurationValue] = ["customPrompts": try .encoded([prompt])]
+            preferences[key] = format.map { .number(Double($0)) }
+
+            try ConfigurationPreferences.apply(preferences, to: defaults)
+
+            XCTAssertEqual(defaults.integer(forKey: key), expected)
+        }
+        defaults.set(current, forKey: key)
+        try ConfigurationPreferences.apply(["IsVADEnabled": .bool(true)], to: defaults)
+        XCTAssertEqual(defaults.integer(forKey: key), current)
+        // A format without prompts says nothing about this Mac's own, older prompts.
+        defaults.set(1, forKey: key)
+        try ConfigurationPreferences.apply([key: .number(Double(current))], to: defaults)
+        XCTAssertEqual(defaults.integer(forKey: key), 1)
+        defaults.set(current, forKey: key)
+        XCTAssertEqual(try ConfigurationPreferences.capture(from: defaults)[key], .number(Double(current)))
+    }
+
+    @MainActor
+    func testPromptsSavedIntoAPartialFileCarryTheirFormat() throws {
+        let key = AIEnhancementService.promptFormatKey
+        defaults.set(AIEnhancementService.currentPromptFormat, forKey: key)
+        try write(#"{"schemaVersion":1,"preferences":{"IsVADEnabled":true}}"#)
+        let service = store()
+        service.load(into: container)
+
+        defaults.set(try JSONEncoder().encode([CustomPrompt(title: "New", promptText: "No variables.")]), forKey: "customPrompts")
+        service.startObserving()
+
+        let saved = try ConfigurationJSON(data: Data(contentsOf: file)).root.value.object?["preferences"]?.object
+        XCTAssertNotNil(saved?["customPrompts"])
+        XCTAssertEqual(saved?[key], .number(Double(AIEnhancementService.currentPromptFormat)))
     }
 
     func testInvalidPreferenceCannotPartiallyChangeDictionaryOrDefaults() throws {

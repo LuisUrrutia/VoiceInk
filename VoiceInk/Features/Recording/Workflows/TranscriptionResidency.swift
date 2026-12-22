@@ -13,6 +13,8 @@ final class TranscriptionResidency {
     private var owners: Set<UUID> = []
     private var comparisons: [UUID: Task<Void, Never>] = [:]
     private var trial: Task<String, Error>?
+    private var retained: [UUID: @MainActor () -> Void] = [:]
+    private(set) var isClosed = false
     private var isReleasing = false
     private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
 
@@ -36,13 +38,35 @@ final class TranscriptionResidency {
             await operation()
         }
         comparisons[id] = task
+        if isClosed { task.cancel() }
         return task
     }
 
+    /// Quitting: cancels comparisons and retries and admits no more, so none can load a model again.
+    func close() {
+        isClosed = true
+        cancelRetainedWork()
+        retained.values.forEach { $0() }
+    }
+
+    /// Their last release frees the shared resources, so quitting waits for it.
+    func waitForClosedWork() async {
+        for task in comparisons.values { await task.value }
+        if let trial { _ = await trial.result }
+        while !owners.isEmpty, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
+        // Also frees what an import or retranscription loaded.
+        await release([])
+    }
+
+    private func cancelRetainedWork() {
+        comparisons.values.forEach { $0.cancel() }
+        trial?.cancel()
+    }
+
     func transcribeRetained(_ operation: @escaping @MainActor () async throws -> String) async throws -> String {
-        guard owners.isEmpty, trial == nil else { throw TrialError.busy }
-        return try await withRetainedAudio {
-            guard owners.count == 1 else { throw TrialError.busy }
+        guard !isClosed, owners.isEmpty, trial == nil else { throw TrialError.busy }
+        return try await withRetainedAudio { [self] in
+            guard !isClosed, owners.count == 1 else { throw TrialError.busy }
             let task = Task { @MainActor in
                 try Task.checkCancellation()
                 do {
@@ -66,15 +90,22 @@ final class TranscriptionResidency {
         if let trial { _ = await trial.result }
         await waitForPendingRelease()
         try Task.checkCancellation()
+        guard !isClosed else { throw CancellationError() }
     }
 
-    func withRetainedAudio<Value>(_ operation: @MainActor () async throws -> Value) async throws -> Value {
+    func withRetainedAudio<Value: Sendable>(
+        _ operation: @escaping @MainActor () async throws -> Value
+    ) async throws -> Value {
         let owner = UUID()
         owners.insert(owner)
         await waitForPendingRelease()
         do {
             try Task.checkCancellation()
-            let result = try await operation()
+            guard !isClosed else { throw CancellationError() }
+            let task = Task { @MainActor in try await operation() }
+            retained[owner] = { task.cancel() }
+            defer { retained[owner] = nil }
+            let result = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
             await release([owner])
             return result
         } catch {
@@ -84,8 +115,7 @@ final class TranscriptionResidency {
     }
 
     func acquire(_ owner: UUID) {
-        comparisons.values.forEach { $0.cancel() }
-        trial?.cancel()
+        cancelRetainedWork()
         owners.insert(owner)
     }
 

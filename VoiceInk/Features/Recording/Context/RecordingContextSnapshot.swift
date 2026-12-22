@@ -2,7 +2,6 @@ import AppKit
 import Foundation
 
 struct RecordingContextSnapshot {
-    var capturedAt = Date()
     var selectedText: String?
     var clipboardText: String?
     var screenText: String?
@@ -54,7 +53,7 @@ final class RecordingContextSnapshotStore {
     }
 
     private func prepareScreenNamesIfReady() {
-        guard isRecognitionLanguageResolved, let text = snapshot.screenText else { return }
+        guard ScreenVocabularySettings.isEnabled, isRecognitionLanguageResolved, let text = snapshot.screenText else { return }
         vocabularyPreparation.prepareScreenNames(in: text, language: recognitionLanguage)
     }
 
